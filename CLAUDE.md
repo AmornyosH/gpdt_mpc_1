@@ -40,8 +40,8 @@ lidar / IMU / odom ──► MPC (10 Hz, pipe frame, safety constraints) ──�
 | Path | Contents |
 |---|---|
 | `control/mpc/` | Pure-Python MPC (no ROS): `types.py` data classes, `config.py` typed config, `model.py` curvilinear unicycle + RK4, `reference.py` spline reference, `solver.py` `PipeMPC`, `safety.py` bounds + command supervisor |
-| `configs/` | YAML configs. `mpc.yaml` = MPC + manual-waypoint node |
-| `sim_eval/` | ROS2 / Gazebo evaluation scripts (e.g. `manual_waypoint_mpc.py`) |
+| `configs/` | YAML configs. `mpc.yaml` = MPC + manual-waypoint node in Gazebo, `mpc_real.yaml` = same on the real rover, `mpc_open.yaml` = open-space test node |
+| `sim_eval/` | ROS2 test nodes: `manual_waypoint_mpc.py` (typed waypoints, pipe bounds), `open_space_mpc.py` (typed waypoints on open ground, no pipe bound) |
 | `tests/` | pytest unit tests |
 | `MPC_CONTROLLER.md` | MPC specification (source of truth for MPC behaviour) |
 

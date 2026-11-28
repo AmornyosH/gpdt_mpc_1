@@ -30,6 +30,7 @@ manual_waypoints:
   cruise_speed: 0.25        # [m/s] speed used to space the reference waypoints along the typed path
   goal_tolerance: 0.10      # [m] distance to the last waypoint that counts as "arrived"
   speed_scale: 1.57         # the sim Rover moves 1.57x the commanded v (same correction as eval_sim1.yaml); 1.0 on the real robot
+  velocity_feedback: odom  # odom: measured (Gazebo, no dead band); command: last command (real robot)
   topics:
     odom: /odom
     imu: /imu/data          # optional; roll/pitch come from odom until an IMU message arrives

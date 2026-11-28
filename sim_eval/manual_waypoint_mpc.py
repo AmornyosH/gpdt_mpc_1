@@ -39,6 +39,9 @@ from control.mpc.config import build_dataclass  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = REPO_ROOT / "configs" / "mpc_real.yaml"
 KEYBOARD_POLL_S = 0.2           # how often the keyboard thread checks for quit (UI only, not a tunable)
+PROGRESS_BACK_M = 0.1           # progress search window behind / ahead of the last progress [m]: the robot
+PROGRESS_AHEAD_M = 0.5          # moves <= v_max * waypoint_dt = 0.1 m between plans, so this is generous
+VELOCITY_FEEDBACK = ("command", "odom")
 
 
 # ---------------------------------------------------------------------------- config
@@ -57,8 +60,14 @@ class ManualWaypointConfig:
     cruise_speed: float         # [m/s] spacing of the reference waypoints along the path
     goal_tolerance: float       # [m]
     speed_scale: float          # sim Rover drives speed_scale x the commanded v
+    velocity_feedback: str      # "command": MPC state v, omega = last command (gets past the motor dead band);
+                                # "odom": measured speed and yaw rate
     topics: Topics
     log_every_s: float
+
+    def __post_init__(self):
+        assert self.velocity_feedback in VELOCITY_FEEDBACK, \
+            f"velocity_feedback must be one of {VELOCITY_FEEDBACK}, got '{self.velocity_feedback}'"
 
 
 # ---------------------------------------------------------------------------- geometry helpers (no ROS)
@@ -143,6 +152,27 @@ class WaypointPath:
         return point, float(heading)
 
 
+def project_in_window(path: WaypointPath, point: np.ndarray, min_arc: float, max_arc: float) -> float:
+    """Arc length of the path point nearest to `point` (2,), searching only arc lengths in [min_arc, max_arc].
+
+    The window keeps the progress from jumping to another part of a path that crosses or revisits itself.
+    """
+    best_arc_length, best_distance = float(np.clip(min_arc, 0.0, path.length)), math.inf
+    for index, segment_length in enumerate(path.segment_lengths):
+        segment_start_arc = path.arc_length_at_point[index]
+        low, high = max(0.0, min_arc - segment_start_arc), min(segment_length, max_arc - segment_start_arc)
+        if segment_length == 0.0 or low > high:
+            continue
+        start = path.points[index]
+        direction = (path.points[index + 1] - start) / segment_length
+        along = float(np.clip(np.dot(point - start, direction), low, high))
+        distance = float(np.linalg.norm(start + along * direction - point))
+        if distance < best_distance:
+            best_distance, best_arc_length = distance, segment_start_arc + along
+    return best_arc_length
+
+
+
 # ---------------------------------------------------------------------------- ROS node
 def make_node_class():
     """Build the node class after rclpy is imported, so the helpers above can be imported without ROS."""
@@ -169,10 +199,15 @@ def make_node_class():
             self.imu_received = False
             self.odom_frame_id = "odom"
 
+            # last command sent, in MPC units (before speed_scale); the velocity state when feedback = command
+            self.v_cmd = 0.0
+            self.omega_cmd = 0.0
+
             # active task
             self.path: WaypointPath | None = None
             self.path_origin_odom: Pose2D | None = None
             self.plan_start_x_path = 0.0      # path-frame x of the robot when the current reference was made
+            self.progress = 0.0               # [m] arc length along the path reached so far
             self.last_log_time = -math.inf
 
             # typed commands arrive from the keyboard thread through this queue
@@ -221,6 +256,7 @@ def make_node_class():
             # the robot frame right now becomes the path frame, so the typed (x, y) are path coordinates
             self.path_origin_odom = self.robot_pose_odom
             self.path = WaypointPath(waypoints_robot)
+            self.progress = 0.0
             self.get_logger().info(f"new path: {len(waypoints_robot)} waypoints, {self.path.length:.2f} m")
             self.plan_step()
 
@@ -243,13 +279,16 @@ def make_node_class():
 
             robot_path = odom_to_path(self.robot_pose_odom, self.path_origin_odom)
             robot_xy = np.array([robot_path.x, robot_path.y])
-            final_waypoint = self.path.points[-1]
-            if np.linalg.norm(final_waypoint - robot_xy) < self.node_config.goal_tolerance:
+            self.progress = project_in_window(self.path, robot_xy, self.progress - PROGRESS_BACK_M,
+                                              self.progress + PROGRESS_AHEAD_M)
+            tolerance = self.node_config.goal_tolerance
+            near_goal = np.linalg.norm(self.path.points[-1] - robot_xy) < tolerance
+            if near_goal and self.progress > self.path.length - 2 * tolerance:   # at the end, not passing through
                 self.clear_path("arrived at the last waypoint")
                 return
 
             reference_settings = self.mpc_config.reference
-            robot_arc_length = self.path.project(robot_xy)
+            robot_arc_length = self.progress
             step_length = self.node_config.cruise_speed * reference_settings.waypoint_dt
             reference_points = []                                     # (s, d, psi) in pipe_t
             for k in range(1, reference_settings.n_waypoints + 1):
@@ -263,8 +302,12 @@ def make_node_class():
         def current_mpc_state(self) -> MPCState:
             """Robot state in `pipe_t` of the current reference."""
             robot_path = odom_to_path(self.robot_pose_odom, self.path_origin_odom)
+            if self.node_config.velocity_feedback == "command":
+                v, omega = self.v_cmd, self.omega_cmd
+            else:
+                v, omega = self.forward_speed, self.yaw_rate
             return MPCState(s=robot_path.x - self.plan_start_x_path, d=robot_path.y, psi=robot_path.yaw,
-                            v=self.forward_speed, omega=self.yaw_rate)
+                            v=v, omega=omega)
 
         def control_step(self) -> None:
             """Every dt: solve the MPC and publish /cmd_vel."""
@@ -295,6 +338,7 @@ def make_node_class():
 
         # ------------------------------------------------------------ output
         def publish_velocity(self, v: float, omega: float) -> None:
+            self.v_cmd, self.omega_cmd = float(v), float(omega)
             msg = self.Twist()
             msg.linear.x = float(v) / self.node_config.speed_scale
             msg.angular.z = float(omega)
