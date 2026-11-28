@@ -1,0 +1,39 @@
+# MPC controller config (MPC_CONTROLLER.md §8). Every field is required; there are no hidden defaults in code.
+# Used by control/mpc (pure Python) and sim_eval/manual_waypoint_mpc.py (ROS2 node).
+
+mpc:
+  dt: 0.1                   # MPC step [s] (10 Hz)
+  horizon_steps: 20         # N; 20 x 0.1 s = 2.0 s, matches the diffusion horizon
+  solver: casadi            # casadi | acados (acados not written yet)
+  max_solve_ms: 25          # over this -> status "timeout", fall back to the previous solution
+  weights: {q_s: 1.0, q_d: 20.0, q_psi: 5.0, q_v: 1.0, r_a: 0.5, r_alpha: 0.5, terminal_scale: 5.0,
+            slack_l1: 1.0e3, slack_l2: 1.0e4}
+  limits: {v_max: 0.4, omega_max: 1.0, a_max: 0.5, alpha_max: 2.0, a_lat_max: 0.8}
+  safety:
+    phi_max_deg: 15         # roll limit used for d_roll = R sin(phi_max)
+    phi_stop_deg: 25        # IMU-based slow-down
+    theta_stop_deg: 25
+    phi_hard_deg: 30        # emergency stop
+    v_min_frac: 0.2
+    wall_margin: 0.03       # [m]
+    slack_tol: 0.01         # slack above this = constraint violated
+  robot: {width: 0.20, track_width: 0.18}   # PLACEHOLDER: fill from the Waveshare UGV Rover datasheet
+  pipe: {radius: 0.30}                      # PLACEHOLDER nominal radius [m] (pipe300 world is 0.15); lidar fit overrides later
+  timeouts: {reference_s: 1.0, frame_hold_s: 0.5}
+  reference:                # the trajectory the planner hands to the MPC (MPC_CONTROLLER.md §3)
+    n_waypoints: 8
+    waypoint_dt: 0.25       # [s] between waypoints; also the planner period (4 Hz)
+
+# ------------------------------------------------------------------ sim_eval/manual_waypoint_mpc.py
+manual_waypoints:
+  use_sim_time: false
+  cruise_speed: 0.25        # [m/s] speed used to space the reference waypoints along the typed path
+  goal_tolerance: 0.10      # [m] distance to the last waypoint that counts as "arrived"
+  speed_scale: 1.00         # the sim Rover moves 1.57x the commanded v (same correction as eval_sim1.yaml); 1.0 on the real robot
+  topics:
+    odom: /odom
+    imu: /imu/data          # optional; roll/pitch come from odom until an IMU message arrives
+    cmd_vel: /cmd_vel
+    predicted_path: /mpc/predicted_path
+    reference_path: /mpc/reference_path
+  log_every_s: 1.0          # status print period

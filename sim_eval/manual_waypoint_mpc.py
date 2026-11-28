@@ -37,7 +37,7 @@ from control.mpc import MPCState, PipeMPC, compute_bounds, load_mpc_config, supe
 from control.mpc.config import build_dataclass  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CONFIG = REPO_ROOT / "configs" / "mpc.yaml"
+DEFAULT_CONFIG = REPO_ROOT / "configs" / "mpc_real.yaml"
 KEYBOARD_POLL_S = 0.2           # how often the keyboard thread checks for quit (UI only, not a tunable)
 
 
