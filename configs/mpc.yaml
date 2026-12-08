@@ -1,0 +1,56 @@
+# MPC controller config (nomad_pipe MPC_CONTROLLER.md v0), read by control/mpc/config.py. Every field is required.
+# Copied from nomad_pipe/configs/mpc.yaml on 2026-12-08 (the setting of the 14/15 pipe300 sim eval).
+# Defaults are the spec's starting values unless noted.
+mpc:
+  dt: 0.1                       # s, MPC step and rate (10 Hz)
+  horizon_steps: 20             # N (2.0 s, = diffusion horizon 8 x 0.25 s)
+  solver: casadi                # casadi (IPOPT) | acados (later, Jetson)
+  max_solve_ms: 50              # IPOPT cpu-time budget; over it -> status "timeout" and the fallback control
+  ipopt_max_iter: 100
+  weights: {q_s: 1.0, q_d: 20.0, q_psi: 5.0, q_v: 1.0, r_a: 0.5, r_alpha: 0.5, terminal_scale: 5.0,
+            slack_l1: 1.0e3, slack_l2: 1.0e4}
+  limits: {v_max: 0.4, omega_max: 1.0, a_max: 0.5, alpha_max: 2.0, a_lat_max: 0.8}
+  safety:
+    phi_max_deg: 15             # roll limit used for d_roll = R sin(phi_max)
+    phi_stop_deg: 25            # IMU-based slow-down
+    theta_stop_deg: 25
+    phi_hard_deg: 30            # emergency stop
+    v_min_frac: 0.2
+    wall_margin: 0.0            # spec 0.03; the 0.23 m rover in the 0.3 m pipe has only 0.035 m per side, so 0.03
+                                #   would leave d_wall = 0.005 m. Set 0 until the lidar R_free fit exists.
+    slack_tol: 0.01
+  robot: {width: 0.23}          # m, outer wheel width of the UGV Rover (sim model; measure the real one)
+  pipe: {radius: null}          # m nominal; null -> pipe_diameter / 2 from the map graph. Set it for the real pipe
+  timeouts: {reference_s: 1.0, frame_hold_s: 0.5}
+  reference:
+    waypoint_dt: 0.25           # s between diffusion waypoints (labels.dt in data3.yaml)
+    reanchor_heading: true      # psi_ref is relative to the route tangent at the waypoint's sigma; the state psi to the
+                                #   tangent at the rover's s. Re-express psi_ref (and take kappa) at the predicted s of
+                                #   the previous solution, so a rover stopped on a curve keeps the plan's world heading
+                                #   instead of rotating by the tangent difference (2026-12-07: wrong-way turns at tees)
+  frame:                        # route-centreline pipe frame (sim v0; replaces the lidar fit, user decision 2026-11-30)
+    corner_radius: 0.15         # m, fillet at route corners (tees, mitred bends) so the curvature kappa is finite
+    resample_ds: 0.01           # m, centreline sampling step
+    search_window_m: 1.0        # projection searches this far around the previous arc length (no jumps across branches)
+    end_extension_m: 2.0        # straight extension before the route start and after its end (projection never clamps)
+  state:
+    velocity_source: command    # v, omega at the start of each solve: last command sent (command) or odometry
+                                #   (measured, spec v0). Measured pins the command to v_meas + a_max dt when the
+                                #   wheels stall on the pipe300 tee lip, so the MPC never pushes over it (2026-12-07)
+  recovery:                     # stall detection + back-off (MPC_CONTROLLER.md §5.1, user request 2026-12-07)
+    enabled: true
+    stuck_iterations: 10        # MPC cycles (1.0 s at dt 0.1) below both thresholds -> recovery
+    stuck_v: 0.02               # m/s
+    stuck_omega: 0.05           # rad/s
+    frame_dt: 0.25              # s, one snapshot per camera frame (4 Hz), only while moving
+    history_frames: 30          # 15 s of driving (>= max back_frames)
+    back_frames: [10]           # recovery to s_{t-10} (~0.2-0.35 m back) on every attempt (14/15 pipe300 sim, 2026-12-08)
+    same_place_m: 0.3
+    max_attempts: 4
+    speed_min: 0.05             # m/s
+    speed_max: 0.15
+    omega_max: 0.6              # rad/s
+    lookahead_m: 0.10
+    reach_tol_m: 0.03
+    timeout_factor: 3.0
+    timeout_extra_s: 2.0

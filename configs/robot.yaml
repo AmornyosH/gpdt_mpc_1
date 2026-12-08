@@ -1,0 +1,54 @@
+# Real-robot node config (gpdt_mpc_node.py). Every field is required. Paths are relative to this folder.
+# Override any key on the command line:  python3 gpdt_mpc_node.py --set map.goal_node=7 safety.v_cap=0.1
+mpc_config: configs/mpc.yaml
+mpc_overrides: []               # dotted keys below `mpc:`, e.g. ["pipe.radius=0.15", "limits.v_max=0.2"]
+plan_hz: 4.0                    # camera / scan sampling and planning rate (= the 4 Hz training data rate)
+
+map:
+  graph: maps/pipe300.json      # pipe-network graph of the pipe the rover is in (`map` frame)
+  goal_node: 3                  # pipe300: 3 = tee_1 right branch, 7 = tee_2 left branch, 8 = main end
+  goal_back_m: 0.8
+  reach_radius_m: 0.5
+  start_pose: null              # [x, y, yaw] where the rover stands when armed (`map`); null -> graph start_pose
+  map_lookahead_m: 0.7          # as the sim eval (training hindsight goals 2-20 frames ahead)
+
+policy:
+  checkpoint: checkpoints/gpdt_ep24.pt   # nomad_pipe 20261130_014528_diffusion epoch 24, EMA (14/15 pipe300 sim)
+  n_samples: 8
+  amp: bf16                     # bf16 | fp16 | none (Orin supports bf16)
+  device: cuda
+  seed: 0
+
+topics:                         # Waveshare stack: ugv_bringup bringup_lidar.launch.py + ugv_vision camera.launch.py
+  image: /image_raw
+  scan: /scan
+  odom: /odom
+  imu: /imu/data                # "" -> roll / pitch from the odometry orientation
+  cmd_vel: /cmd_vel             # remap to e.g. /cmd_vel_dry for a dry run
+  enable: /gpdt_mpc/enable
+  plan_path: /gpdt_mpc/plan
+
+camera:
+  record_size: [320, 240]       # pipe_v5 frames: 640x480 fisheye resized to 320x240, JPEG q90
+  jpeg_quality: 90
+
+lidar:
+  scan_min: 0.16
+  r_max: 3.5
+  front_deg: 270.0              # ep0002 audit: forward is ~270 deg in the raw scan. VERIFY with a box in front of the rover
+  direction: 1                  # +1 anticlockwise raw angles (ROS convention), -1 clockwise
+
+safety:
+  start_enabled: false          # arm with: ros2 topic pub --once /gpdt_mpc/enable std_msgs/msg/Bool "{data: true}"
+  image_timeout_s: 0.5
+  scan_timeout_s: 0.5
+  odom_timeout_s: 0.5
+  v_cap: 0.15                   # m/s, the sim runs cruised at ~0.145
+  w_cap: 0.8                    # rad/s
+  min_turn_w: 0.2               # in-place |w| below this -> 0 (ugv_driver bumps it to 0.2)
+  speed_scale: 1.0              # 1.57 in the Gazebo Rover, 1.0 on the real robot
+
+pan_tilt:
+  lock: true                    # hold the camera straight ahead, as in the data
+  pan_deg: 0.0
+  tilt_deg: 0.0

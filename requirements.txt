@@ -1,0 +1,7 @@
+# torch + torchvision: install the JetPack wheels on the Jetson (not from PyPI). Tested with torch 2.5.1, torchvision 0.20.1.
+numpy
+scipy>=1.10
+pillow
+pyyaml
+casadi>=3.6        # tested 3.8.2 (IPOPT bundled)
+pytest             # tests only
