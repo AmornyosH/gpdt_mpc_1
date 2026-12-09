@@ -85,6 +85,7 @@ class RecoveryConfig:
     stuck_v: float              # m/s, measured
     stuck_omega: float          # rad/s, measured
     frame_dt: float             # s between stored pose + motion snapshots (taken only while not stalled)
+    min_step_m: float           # m, a snapshot closer than this to the previous one is skipped (turning in place)
     history_frames: int         # snapshots kept
     back_frames: list[int]      # recovery target = snapshot this many frames before the stall; repeated stalls at
                                 #   the same place use the next entry (the last one repeats)

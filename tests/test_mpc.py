@@ -220,6 +220,26 @@ def test_recovery_detects_stall_and_freezes_history(cfg):
     assert rec.should_recover()
 
 
+def test_recovery_ignores_turning_in_place(cfg):
+    """Turning on the spot (|omega| above stuck_omega, no translation) must not push copies of the stall pose:
+    the back-off target stays a pose the rover drove through before (mu 0.1 slip eval, 2026-12-08)."""
+    rc = cfg.recovery
+    rec = StallRecovery(rc)
+    t, pose = drive_history(rec, 40)
+    last_driven = rec.history[-1].pose.copy()
+    n_hist = len(rec.history)
+    for _ in range(60):                                        # 6 s turning in place at 0.5 rad/s
+        t += 0.1
+        pose = np.array([pose[0], pose[1], pose[2] + 0.05])
+        rec.observe(t, pose, 0.0, 0.5)
+    assert len(rec.history) == n_hist and not rec.should_recover()
+    t = stall(rec, t, pose, rc.stuck_iterations)
+    ev = rec.start(t, pose)
+    # target = the pose back_frames before the stall among the driven poses, well behind the stall point
+    assert np.hypot(*(ev.target[:2] - pose[:2])) > rc.reach_tol_m
+    assert ev.target[0] <= last_driven[0]
+
+
 def test_recovery_reverses_to_stored_pose_and_escalates(cfg):
     rc = cfg.recovery
     rc = load_mpc_config(ROOT / "configs/mpc.yaml", [f"recovery.history_frames={3 * max(rc.back_frames) + 10}"]).recovery

@@ -43,6 +43,7 @@ mpc:
     stuck_v: 0.02               # m/s
     stuck_omega: 0.05           # rad/s
     frame_dt: 0.25              # s, one snapshot per camera frame (4 Hz), only while moving
+    min_step_m: 0.02            # m, skip snapshots closer than this to the last one (turning in place; mu 0.1 fix)
     history_frames: 30          # 15 s of driving (>= max back_frames)
     back_frames: [10]           # recovery to s_{t-10} (~0.2-0.35 m back) on every attempt (14/15 pipe300 sim, 2026-12-08)
     same_place_m: 0.3

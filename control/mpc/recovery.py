@@ -1,7 +1,8 @@
 """Stall detection and back-off recovery (MPC_CONTROLLER.md §5.1). Pure Python, no ROS.
 
 While the rover moves, a pose + motion snapshot is stored every `frame_dt` (the camera frame rate), so the history
-holds poses before any stall. When the measured speed and yaw rate stay below the stuck thresholds for
+holds poses before any stall. A snapshot closer than `min_step_m` to the previous one is skipped: turning in place
+would otherwise fill the history with copies of the stall pose and the back-off would end at once. When the measured speed and yaw rate stay below the stuck thresholds for
 `stuck_iterations` consecutive control cycles, the rover reverses along the stored positions to the pose
 `back_frames[k]` frames before the stall (s_{t-5}, s_{t-10}, ...). A repeated stall at the same place uses the next
 entry of back_frames (backs off further). After `max_attempts` recoveries at one place the recovery gives up.
@@ -73,6 +74,8 @@ class StallRecovery:
             return                                  # history frozen while stalled: it keeps the poses before it
         self.stuck_count = 0
         if t >= self._last_push + c.frame_dt - _T_EPS:
+            if self.history and np.hypot(*(np.asarray(pose[:2]) - self.history[-1].pose[:2])) < c.min_step_m:
+                return                              # turning in place / creeping: keep the older, distinct pose
             self.history.append(Snapshot(t, np.asarray(pose, dtype=np.float64).copy(), float(v_meas), float(omega_meas)))
             # fixed grid: the mean spacing is frame_dt even when the call rate does not divide it (10 Hz vs 4 Hz)
             due = self._last_push + c.frame_dt
