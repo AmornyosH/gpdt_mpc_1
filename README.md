@@ -12,6 +12,7 @@ training, data or simulator code.
 
 ```
 gpdt_mpc_node.py          ROS 2 node (the only file with ROS imports)
+run_open_space.sh         open-space test: typed waypoints, no pipe bound (GPDT or --mpc-only)
 gpdt_runtime.py           config, frames, sensor -> model input, policy loading (no ROS)
 configs/robot.yaml        node settings: map + goal, topics, lidar mounting, safety caps
 configs/mpc.yaml          MPC settings (heading re-anchoring on, recovery back_frames [10])
@@ -73,15 +74,47 @@ Status prints once per second: route progress s, lateral offset d, heading psi, 
 plan and solve times. RViz: `/gpdt_mpc/plan` (nav_msgs/Path in `odom`) is the chosen GPDT plan. To record a run:
 `ros2 bag record /image_raw /scan /odom /imu/data /cmd_vel /gpdt_mpc/plan`.
 
+## Manual waypoints (like gpdt_mpc_1)
+
+Instead of a route from the pipe graph, type the path in the node's terminal:
+
+```bash
+python3 gpdt_mpc_node.py --set run.route=manual                     # GPDT plans, MPC tracks
+python3 gpdt_mpc_node.py --set run.route=manual run.planner=path     # MPC only: tracks the typed path, no GPDT
+python3 gpdt_mpc_node.py --set run.route=manual --waypoints "1,0 2,0.3"   # start with a path
+```
+
+At the prompt, type `x,y x,y ...` in metres, in the robot frame at the moment you press Enter (x forward, y left).
+Pressing Enter on a path arms the node and the rover drives right away. `stop` halts it, `q` or Ctrl-C quits, and a
+new path replaces the current one. In this mode the enable topic only disarms (`false`). GPDT sees a virtual pipe
+(`manual.pipe_diameter`) drawn along the typed path in its map-goal image. The goal is reached within
+`manual.reach_radius_m`.
+
+## Open space (lab floor, no pipe)
+
+```bash
+./run_open_space.sh --mpc-only --dry       # first: MPC only, commands to /cmd_vel_dry, wheels don't move
+./run_open_space.sh --mpc-only             # MPC only on the floor (odometry only; no camera or lidar needed)
+./run_open_space.sh                        # GPDT + MPC (camera and lidar needed)
+./run_open_space.sh --waypoints "1,0 1,1" --set safety.v_cap=0.1
+```
+
+This is manual-waypoint mode with `run.open_space=true`. The pipe-wall bound |d| <= d_max is replaced by
+`run.open_lateral_limit_m` (1 m), and the tilt slow-down and stop stay on. The MPC-only mode drives at
+`run.path_speed` (0.08 m/s). At 0.12 m/s the MPC stalled at two 90° corners 0.5 m apart, because the in-place turn
+it asked for was below `safety.min_turn_w` and was zeroed. GPDT was trained in pipes, so expect odd plans on open
+ground; that run tests the pipeline, not the policy.
+
 **When the node stops:**
 
 | Event | What the node does |
 |---|---|
-| Camera, scan or odometry older than 0.5 s | Zero velocity, stays armed |
+| Camera, scan (GPDT planner) or odometry older than 0.5 s | Zero velocity, stays armed |
 | Roll or pitch over `mpc.safety.phi_hard_deg` (30°) | Zero velocity (`tip_risk`) |
 | Goal reached (within `map.reach_radius_m`) | Disarms |
 | Stall recovery gives up (4 back-offs at one place) | Disarms |
-| Ctrl-C | Disarms |
+| Ctrl-C or SIGTERM | Disarms and sends zero velocity |
+| `stop` typed (manual route) | Disarms |
 
 ## Before the first real run: check these
 

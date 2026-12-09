@@ -61,3 +61,73 @@ def test_image_to_rgb_bgr_and_padding():
     rgb = rt.image_to_rgb("bgr8", h, w, step, data.tobytes())
     assert rgb.shape == (h, w, 3)
     assert np.all(rgb[..., 0] == 200) and np.all(rgb[..., 2] == 10)
+
+
+# ---------------------------------------------------------------------------- manual route / open space
+import pytest  # noqa: E402
+
+from control.mpc import RouteFrame  # noqa: E402
+from train.route_map import MapLayout, RouteMap  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+LAYOUT = MapLayout(size=64, res_m=0.05, robot_col=32, robot_row=48, route_width_px=3, goal_sigma_px=2.0)
+MANUAL = rt.ManualConfig(pipe_diameter=0.3, pipe_behind_m=1.0, reach_radius_m=0.15)
+
+
+def test_parse_waypoints():
+    np.testing.assert_allclose(rt.parse_waypoints(" 1,0  2,0.5 "), [[1.0, 0.0], [2.0, 0.5]])
+    for bad in ("", "1", "1,2,3", "a,b", "0,0", "0.01,0"):
+        with pytest.raises(ValueError):
+            rt.parse_waypoints(bad)
+
+
+def test_manual_route_starts_at_robot_and_ends_at_last_waypoint():
+    start, goal, route = rt.manual_route(np.array([[1.0, 0.0], [1.0, 0.0], [1.0, 1.0]]), 0.05)
+    np.testing.assert_allclose(start, 0.0)
+    np.testing.assert_allclose(goal, [1.0, 1.0])
+    np.testing.assert_allclose(route[0], [0.0, 0.0])
+    np.testing.assert_allclose(route[-1], [1.0, 1.0])
+    assert np.hypot(*np.diff(route, axis=0).T).max() <= 0.05 + 1e-9
+    assert math.isclose(rt.path_length(route), 2.0, rel_tol=1e-9)
+
+
+def test_manual_graph_renders_virtual_pipe_along_the_path():
+    _, _, route = rt.manual_route(np.array([[2.0, 0.0]]), LAYOUT.res_m)
+    rm = RouteMap(rt.manual_graph(route, MANUAL), LAYOUT)
+    m = rm.render(np.zeros(2), 0.0, rt.route_ahead(route, 0, 0.7))
+    assert m.shape == (3, 64, 64)
+    pipe = m[0]
+    assert pipe[LAYOUT.robot_row, LAYOUT.robot_col] == 1.0                    # robot inside the pipe
+    assert pipe[LAYOUT.robot_row - 20, LAYOUT.robot_col] == 1.0               # 1 m ahead: pipe
+    assert pipe[LAYOUT.robot_row + 10, LAYOUT.robot_col] == 1.0               # 0.5 m behind: pipe_behind_m
+    assert pipe[LAYOUT.robot_row, LAYOUT.robot_col + 10] == 0.0               # 0.5 m to the side: wall
+    assert m[1].sum() > 0 and m[2].max() > 0.9                                # route and goal drawn
+
+
+def test_path_reference_runs_along_the_centreline():
+    tau = rt.path_reference(1.0, 0.2, 8, 0.25)
+    assert tau.shape == (8, 3)
+    np.testing.assert_allclose(tau[:, 0], 1.0 + 0.05 * np.arange(1, 9))
+    np.testing.assert_allclose(tau[:, 1:], 0.0)
+
+
+def test_odom_to_map_to_odom_round_trip():
+    f = rt.OdomToMap(np.zeros(3), np.array([2.0, -1.0, 0.7]))
+    p = np.array([0.3, 0.4, -0.2])
+    np.testing.assert_allclose(f(f.to_odom(p)), p, atol=1e-12)
+
+
+def test_manual_route_frame_follows_typed_turn():
+    _, _, route = rt.manual_route(np.array([[1.0, 0.0], [1.0, 1.0]]), 0.05)
+    fr = RouteFrame(route, 0.15, 0.01, 2.0)
+    end = fr.to_frame(np.array([1.0, 1.0, math.pi / 2]))
+    assert abs(end[1]) < 1e-2 and abs(end[2]) < 1e-2                          # on the path, along it
+    assert math.isclose(end[0], fr.length - fr.extension_m, abs_tol=1e-2)
+
+
+def test_robot_yaml_and_run_validation():
+    cfg = rt.load_robot_config(ROOT / "configs/robot.yaml",
+                               ["run.route=manual", "run.planner=path", "run.open_space=true"])
+    assert cfg.run.route == "manual" and cfg.run.planner == "path" and cfg.run.open_space
+    with pytest.raises(AssertionError):
+        rt.load_robot_config(ROOT / "configs/robot.yaml", ["run.planner=foo"])

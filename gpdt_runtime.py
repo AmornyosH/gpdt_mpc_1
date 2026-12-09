@@ -20,7 +20,7 @@ import yaml
 from PIL import Image as PILImage
 
 from model.config import ModelConfig, build_dataclass
-from train.route_map import MapLayout, RouteMap
+from train.route_map import MapLayout, RouteMap, path_length
 
 ROOT = Path(__file__).resolve().parent
 
@@ -89,11 +89,38 @@ class PanTiltConfig:
     tilt_deg: float
 
 
+ROUTE_SOURCES = ("graph", "manual")
+PLANNERS = ("gpdt", "path")
+
+
+@dataclass
+class RunConfig:
+    route: str                  # graph: map.graph -> map.goal_node | manual: waypoints typed in the terminal
+    planner: str                # gpdt: GPDT plans, MPC tracks | path: no GPDT, the MPC tracks the route itself
+    open_space: bool            # true: no pipe walls, the lateral bound is |d| <= open_lateral_limit_m
+    open_lateral_limit_m: float
+    path_speed: float           # m/s, reference speed of the `path` planner
+
+    def __post_init__(self):
+        assert self.route in ROUTE_SOURCES, f"run.route must be one of {ROUTE_SOURCES}, got '{self.route}'"
+        assert self.planner in PLANNERS, f"run.planner must be one of {PLANNERS}, got '{self.planner}'"
+        assert self.open_lateral_limit_m > 0 and self.path_speed > 0
+
+
+@dataclass
+class ManualConfig:
+    pipe_diameter: float        # m, virtual pipe around the typed path (GPDT map image; R if mpc.pipe.radius is null)
+    pipe_behind_m: float        # m, virtual pipe drawn behind the start pose
+    reach_radius_m: float       # m, last waypoint reached within this -> disarm
+
+
 @dataclass
 class RobotConfig:
     mpc_config: str
     mpc_overrides: list[str]
     plan_hz: float              # frame / scan sampling and planning rate (= training data rate)
+    run: RunConfig
+    manual: ManualConfig
     map: MapConfig
     policy: PolicyConfig
     topics: TopicConfig
@@ -152,6 +179,10 @@ class OdomToMap:
 
     def __call__(self, pose_odom: np.ndarray) -> np.ndarray:
         return compose(self.T, np.asarray(pose_odom, dtype=np.float64))
+
+    def to_odom(self, pose_map: np.ndarray) -> np.ndarray:
+        """`map` pose -> `odom` pose (inverse of __call__)."""
+        return compose(inverse(self.T), np.asarray(pose_map, dtype=np.float64))
 
 
 def quat_to_rpy(x: float, y: float, z: float, w: float) -> tuple[float, float, float]:
@@ -243,6 +274,67 @@ def plan_route(rm: RouteMap, mc: MapConfig) -> tuple[np.ndarray, np.ndarray, np.
     return start, goal, route
 
 
+# ---------------------------------------------------------------------------- manual waypoints (map = robot frame)
+MANUAL_MIN_LENGTH_M = 0.05      # shorter typed paths are rejected (the route frame needs two distinct points)
+_MANUAL_CENTRELINE_DS = 0.05    # m, centreline step of the virtual pipe graph (as the sim graphs)
+
+
+def parse_waypoints(text: str) -> np.ndarray:
+    """'1,0 2,0.5' -> (K, 2) [x, y] m. Raises ValueError on bad input or a path shorter than MANUAL_MIN_LENGTH_M."""
+    try:
+        pts = [tuple(float(v) for v in pair.split(",")) for pair in text.split()]
+    except ValueError:
+        raise ValueError("expected pairs like  1.0,0 2.0,0.5") from None
+    if not pts or any(len(p) != 2 for p in pts):
+        raise ValueError("expected pairs like  1.0,0 2.0,0.5")
+    wp = np.array(pts, dtype=np.float64)
+    if path_length(np.vstack([[0.0, 0.0], wp])) < MANUAL_MIN_LENGTH_M:
+        raise ValueError(f"path shorter than {MANUAL_MIN_LENGTH_M} m")
+    return wp
+
+
+def manual_route(waypoints: np.ndarray, step_m: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Typed waypoints (K, 2) in the robot frame at arm time -> (start_pose (3,), goal (2,), route (P, 2)) `map`.
+
+    `map` is the robot frame when armed, so the start pose is the origin and the route starts at the robot."""
+    pts = np.vstack([[0.0, 0.0], waypoints])
+    keep = np.concatenate([[True], np.hypot(*np.diff(pts, axis=0).T) > 1e-9])   # drop repeated points
+    pts = pts[keep]
+    return np.zeros(3), pts[-1].copy(), dense_route(pts, step_m)
+
+
+def manual_graph(route: np.ndarray, mc: ManualConfig) -> dict:
+    """Route (P, 2) `map` -> one-run network graph (train/route_map.py format) of a virtual pipe along the route,
+    extended pipe_behind_m behind the start along -x (the robot's back at arm time)."""
+    behind = np.array([[-mc.pipe_behind_m, 0.0]]) if mc.pipe_behind_m > 0 else np.zeros((0, 2))
+    xy = dense_route(np.vstack([behind, route]), _MANUAL_CENTRELINE_DS)
+    s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xy, axis=0).T))])
+    return {"pipe_diameter": mc.pipe_diameter, "chamber_diameter": mc.pipe_diameter,
+            "runs": {"manual": {"parent": None, "centreline": np.column_stack([s, xy]).tolist()}},
+            "junctions": [],
+            "nodes": {"1": {"xy": [0.0, 0.0], "chamber": False, "name": "start"},
+                      "2": {"xy": route[-1].tolist(), "chamber": False, "name": "last waypoint"}},
+            "start_pose": {"x": 0.0, "y": 0.0, "yaw": 0.0}}
+
+
+def path_reference(sigma0: float, speed: float, n: int, waypoint_dt: float) -> np.ndarray:
+    """`path` planner (no GPDT): (n, 3) [sigma, d, psi] `route` on the centreline, speed m/s ahead of sigma0."""
+    k = np.arange(1, n + 1)
+    return np.column_stack([sigma0 + speed * waypoint_dt * k, np.zeros(n), np.zeros(n)])
+
+
+def load_map_layout(checkpoint: str) -> MapLayout:
+    """MapLayout of a checkpoint without building the model (`path` planner with a graph route)."""
+    import torch
+    ck = torch.load(abs_path(checkpoint), map_location="cpu", weights_only=False)
+    return _layout(build_dataclass(ModelConfig, ck["model_config"]), ck["map_layout"])
+
+
+def _layout(mcfg: ModelConfig, m: dict) -> MapLayout:
+    return MapLayout(mcfg.goal_encoder.map_size, m["res_m"], m["robot_col"], m["robot_row"],
+                     m["route_width_px"], m["goal_sigma_px"])
+
+
 # ---------------------------------------------------------------------------- policy
 class Policy:
     """GPDT from a slim checkpoint. plan(): (T, 3, h, w), (T, N), (3, S, S) -> (n_samples, H, 3) `base_link`."""
@@ -260,9 +352,7 @@ class Policy:
         self.model.load_state_dict(ck["model"])
         self.model.to(self.device).eval()
         self.denorm = denormalise_tau
-        m = ck["map_layout"]
-        self.layout = MapLayout(self.mcfg.goal_encoder.map_size, m["res_m"], m["robot_col"], m["robot_row"],
-                                m["route_width_px"], m["goal_sigma_px"])
+        self.layout = _layout(self.mcfg, ck["map_layout"])
         self.gen = torch.Generator(device=self.device).manual_seed(pc.seed)
         dtypes = {"bf16": torch.bfloat16, "fp16": torch.float16}
         if pc.amp not in (*dtypes, "none"):

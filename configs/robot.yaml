@@ -4,6 +4,19 @@ mpc_config: configs/mpc.yaml
 mpc_overrides: []               # dotted keys below `mpc:`, e.g. ["pipe.radius=0.15", "limits.v_max=0.2"]
 plan_hz: 4.0                    # camera / scan sampling and planning rate (= the 4 Hz training data rate)
 
+run:
+  route: graph                  # graph: map.graph -> map.goal_node | manual: type waypoints "x,y x,y ..." in the terminal
+  planner: gpdt                 # gpdt: GPDT plans, MPC tracks | path: no GPDT, the MPC tracks the route (MPC-only test)
+  open_space: false             # true: no pipe walls -> lateral bound |d| <= open_lateral_limit_m (tilt stop stays on)
+  open_lateral_limit_m: 1.0     # m, distance the MPC may leave the route sideways (open space only)
+  path_speed: 0.08              # m/s, reference speed of the `path` planner (0.12 stalled at 0.5 m-spaced 90 deg corners)
+
+manual:                         # run.route = manual: waypoints in the robot frame when you press Enter (x fwd, y left)
+  pipe_diameter: 0.30           # m, virtual pipe drawn around the typed path in the GPDT map image (pipe300: 0.30);
+                                #   also the pipe radius when mpc.pipe.radius is null
+  pipe_behind_m: 1.0            # m, virtual pipe drawn behind the start (the training maps always had pipe behind)
+  reach_radius_m: 0.15          # m, last waypoint reached within this -> disarm
+
 map:
   graph: maps/pipe300.json      # pipe-network graph of the pipe the rover is in (`map` frame)
   goal_node: 3                  # pipe300: 3 = tee_1 right branch, 7 = tee_2 left branch, 8 = main end

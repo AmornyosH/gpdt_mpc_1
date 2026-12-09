@@ -47,9 +47,10 @@ def path_length(path: np.ndarray) -> float:
 
 
 class RouteMap:
-    def __init__(self, graph_path: str, layout: MapLayout):
+    def __init__(self, graph_path: str | dict, layout: MapLayout):
+        """graph_path: graph JSON file, or the graph itself as a dict (gpdt_runtime.manual_graph)."""
         self.L = layout
-        g = json.load(open(os.path.expanduser(graph_path)))
+        g = graph_path if isinstance(graph_path, dict) else json.load(open(os.path.expanduser(graph_path)))
         self.radius = g["pipe_diameter"] / 2
         self.graph = g
         order, seen = [], set()
